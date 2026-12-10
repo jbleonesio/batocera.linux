@@ -1,0 +1,63 @@
+From: Jean-Baptiste Leonesio <11542230+jbleonesio@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:00:00 +0100
+Subject: [PATCH] input/device: Don't exit sniff mode to send data
+
+By default, the kernel takes the link out of a sniff mode that the host
+did not request before sending data. 8BitDo controllers in Nintendo
+Switch mode stop sending input reports for good when this happens, e.g.
+on the first rumble output report once the link has entered sniff mode,
+which it does a few seconds after connecting with an Actions ATS2851
+adapter.
+
+Clear BT_POWER force_active on the HID channels, as kernel commit
+14b12d0b98f8 ("Bluetooth: Add BT_POWER L2CAP socket option.") intended
+for HID devices, so that only a sniff mode requested by the host is
+exited before sending.
+
+Link: https://github.com/batocera-linux/batocera.linux/issues/9006
+Upstream: not submitted yet
+---
+ profiles/input/device.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/profiles/input/device.c b/profiles/input/device.c
+index 5b1be2b..4e8df25 100644
+--- a/profiles/input/device.c
++++ b/profiles/input/device.c
+@@ -20,6 +20,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <sys/ioctl.h>
++#include <sys/socket.h>
+ #include <sys/uio.h>
+ 
+ #include "bluetooth/bluetooth.h"
+@@ -1065,6 +1066,18 @@ static gboolean encrypt_notify(GIOChannel *io, GIOCondition condition,
+ 	return FALSE;
+ }
+ 
++/*
++ * Send data without exiting a sniff mode that the host did not request:
++ * some devices stop sending input reports once the host exits it.
++ */
++static void clear_force_active(int sk)
++{
++	struct bt_power pwr = { .force_active = BT_POWER_FORCE_ACTIVE_OFF };
++
++	if (setsockopt(sk, SOL_BLUETOOTH, BT_POWER, &pwr, sizeof(pwr)) < 0)
++		error("setsockopt(BT_POWER): %s (%d)", strerror(errno), errno);
++}
++
+ static int hidp_add_connection(struct input_device *idev)
+ {
+ 	struct hidp_connadd_req *req;
+@@ -1078,6 +1091,9 @@ static int hidp_add_connection(struct input_device *idev)
+ 	req->flags     = 0;
+ 	req->idle_to   = idle_timeout;
+ 
++	clear_force_active(req->ctrl_sock);
++	clear_force_active(req->intr_sock);
++
+ 	err = extract_hid_record(idev, req);
+ 	if (err < 0) {
+ 		error("Could not parse HID SDP record: %s (%d)", strerror(-err),
