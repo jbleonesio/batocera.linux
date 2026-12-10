@@ -1,0 +1,53 @@
+From: Jean-Baptiste Leonesio <11542230+jbleonesio@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:00:00 +0100
+Subject: [PATCH] input: Send MTU option on incoming HID channels
+
+The kernel only includes the MTU option in its L2CAP configuration
+request when the MTU is not the default one. Without it, 8BitDo
+controllers in Nintendo Switch mode use a 48-byte MTU when they
+reconnect by themselves, which is too small for their 50-byte reports:
+their replies to hid-nintendo's subcommands never arrive, and its probe
+times out.
+
+Listen with an MTU above the default so that the option is always sent,
+as Android's HID host does.
+
+Link: https://github.com/batocera-linux/batocera.linux/issues/9006
+Upstream: not submitted yet
+---
+ profiles/input/server.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/profiles/input/server.c b/profiles/input/server.c
+index 93c73f8..5e25cb2 100644
+--- a/profiles/input/server.c
++++ b/profiles/input/server.c
+@@ -34,6 +34,12 @@
+ #include "device.h"
+ #include "server.h"
+ 
++/*
++ * Above the default MTU, so that the kernel always sends the MTU option:
++ * without it, some devices use a 48-byte MTU, too small for their reports.
++ */
++#define HIDP_LISTEN_IMTU	1024
++
+ struct confirm_data {
+ 	bdaddr_t dst;
+ 	GIOChannel *io;
+@@ -295,6 +301,7 @@ int server_start(const bdaddr_t *src, bool device_sixaxis_cable_pairing)
+ 				BT_IO_OPT_SOURCE_BDADDR, src,
+ 				BT_IO_OPT_PSM, L2CAP_PSM_HIDP_CTRL,
+ 				BT_IO_OPT_SEC_LEVEL, sec_level,
++				BT_IO_OPT_IMTU, HIDP_LISTEN_IMTU,
+ 				BT_IO_OPT_INVALID);
+ 	if (!server->ctrl) {
+ 		error("Failed to listen on control channel");
+@@ -308,6 +315,7 @@ int server_start(const bdaddr_t *src, bool device_sixaxis_cable_pairing)
+ 				BT_IO_OPT_SOURCE_BDADDR, src,
+ 				BT_IO_OPT_PSM, L2CAP_PSM_HIDP_INTR,
+ 				BT_IO_OPT_SEC_LEVEL, sec_level,
++				BT_IO_OPT_IMTU, HIDP_LISTEN_IMTU,
+ 				BT_IO_OPT_INVALID);
+ 	if (!server->intr) {
+ 		error("Failed to listen on interrupt channel");
