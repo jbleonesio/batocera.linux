@@ -1,0 +1,68 @@
+From: Jean-Baptiste Leonesio <11542230+jbleonesio@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 12:00:00 +0100
+Subject: [PATCH] HID: nintendo: fix rumble stopping during long effects
+
+Commit dad74e18f72a ("HID: nintendo: prevent needless queueing of the
+rumble worker") meant to keep refreshing the rumble state while its
+amplitude is non-zero, as the controller stops vibrating otherwise, and
+to send a few silent packets once it is zero, in case the controller
+misses one.
+
+However, rumble_zero_countdown is decremented by every periodic packet,
+including the non-zero ones. An effect that lasts longer than
+JC_RUMBLE_ZERO_AMP_PKT_CNT periodic packets without being updated stops
+being refreshed and the controller cuts it short. When it ends, a
+single silent packet is sent.
+
+Only count down while the requested amplitude is zero. The periodic
+packets still stop after the silent ones.
+
+Measured on the HCI monitor channel with a 3 second FF_RUMBLE effect on
+four 8BitDo SN30 Pro controllers in Switch mode over Bluetooth:
+
+                                  before     after
+  non-zero rumble packets         6-7        49-52
+  longest gap during the effect   2.7-2.8s   0.09s
+  silent packets after it         1          4-6
+
+These controllers stop vibrating shortly after the last rumble packet:
+they now vibrate for the whole effect instead of a fraction of a second.
+
+Fixes: dad74e18f72a ("HID: nintendo: prevent needless queueing of the rumble worker")
+Cc: stable@vger.kernel.org
+Upstream: not submitted yet
+---
+ drivers/hid/hid-nintendo.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/hid/hid-nintendo.c b/drivers/hid/hid-nintendo.c
+index 532ea1e..1e66f70 100644
+--- a/drivers/hid/hid-nintendo.c
++++ b/drivers/hid/hid-nintendo.c
+@@ -652,6 +652,7 @@ struct joycon_ctlr {
+ 	u16 rumble_rl_freq;
+ 	u16 rumble_rh_freq;
+ 	unsigned short rumble_zero_countdown;
++	bool rumble_active;
+ 
+ 	/* imu */
+ 	struct input_dev *imu_input;
+@@ -1636,7 +1637,7 @@ static void joycon_handle_rumble_report(struct joycon_ctlr *ctlr, struct joycon_
+ 		 * We can safely stop sending periodic rumble packets until the
+ 		 * next ff effect.
+ 		 */
+-		if (ctlr->rumble_zero_countdown > 0)
++		if (!ctlr->rumble_active && ctlr->rumble_zero_countdown > 0)
+ 			ctlr->rumble_zero_countdown--;
+ 		queue_work(ctlr->rumble_queue, &ctlr->rumble_worker);
+ 	}
+@@ -1992,7 +1993,8 @@ static int joycon_set_rumble(struct joycon_ctlr *ctlr, u16 amp_r, u16 amp_l,
+ 	freq_l_low = ctlr->rumble_ll_freq;
+ 	freq_l_high = ctlr->rumble_lh_freq;
+ 	/* limit number of silent rumble packets to reduce traffic */
+-	if (amp_l != 0 || amp_r != 0)
++	ctlr->rumble_active = amp_l != 0 || amp_r != 0;
++	if (ctlr->rumble_active)
+ 		ctlr->rumble_zero_countdown = JC_RUMBLE_ZERO_AMP_PKT_CNT;
+ 	spin_unlock_irqrestore(&ctlr->lock, flags);
+ 
